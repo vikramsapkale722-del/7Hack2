@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="sg-grad" x1="4" y1="4" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#8B5CF6"/>
+    </linearGradient>
+    <linearGradient id="sg-spark" x1="22" y1="6" x2="34" y2="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0E7FF"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="36" height="36" rx="11" fill="url(#sg-grad)"/>
+  <path d="M12.5 14.5C12.5 13.3954 13.3954 12.5 14.5 12.5H19C20.1046 12.5 21 13.3954 21 14.5V27.5C21 26.6716 20.3284 26 19.5 26H13.5C12.9477 26 12.5 25.5523 12.5 25V14.5Z" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M27.5 17.5V25C27.5 25.5523 27.0523 26 26.5 26H22.5C21.6716 26 21 26.6716 21 27.5V14.5C21 13.3954 21.8954 12.5 23 12.5H23.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M28 8L29.15 10.85L32 12L29.15 13.15L28 16L26.85 13.15L24 12L26.85 10.85L28 8Z" fill="url(#sg-spark)"/>
+</svg>
+
