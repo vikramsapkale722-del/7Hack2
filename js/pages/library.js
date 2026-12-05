@@ -1,14 +1,24 @@
 /**
- * StudyGenius AI — Library Page
- * Grid/list toggle of sample study materials with source-type filter, sort, search, and empty state.
+ * StudyGenius AI — Study Library Page
+ * Lists user's saved cloud materials when signed in (with loading skeletons, open, delete, search, filter, sort),
+ * or sample materials (+ local guest generated material) when in Guest Mode.
  */
 
 import {
-  getAllMaterials,
+  state,
   setActiveMaterial,
   getSourceVisual,
   escapeHtml
 } from '../state.js';
+import { SAMPLE_MATERIALS } from '../data/materials.js';
+import {
+  deleteMaterialFromCloud,
+  ensureFullMaterialLoaded,
+  loadCloudMaterialProgress
+} from '../db.js';
+import { openAuthModal } from '../auth.js';
+import { openModal } from '../components/modal.js';
+import { showToast } from '../components/toast.js';
 
 const libraryUi = {
   view: 'grid', // 'grid' | 'list'
@@ -17,11 +27,21 @@ const libraryUi = {
   search: ''
 };
 
-export function renderLibraryPage() {
-  const q = libraryUi.search.trim().toLowerCase();
-  const allMaterials = getAllMaterials();
+function getLibraryPool() {
+  if (state.user) {
+    return state.cloudMaterials;
+  }
+  return state.generatedMaterial
+    ? [state.generatedMaterial, ...SAMPLE_MATERIALS]
+    : [...SAMPLE_MATERIALS];
+}
 
-  let items = allMaterials.filter((m) => {
+export function renderLibraryPage() {
+  const isSignedIn = Boolean(state.user);
+  const q = libraryUi.search.trim().toLowerCase();
+  const basePool = getLibraryPool();
+
+  let items = basePool.filter((m) => {
     const matchesSource = libraryUi.sourceFilter === 'All' || m.sourceType === libraryUi.sourceFilter;
     const matchesQuery =
       !q ||
@@ -37,19 +57,34 @@ export function renderLibraryPage() {
   } else if (libraryUi.sortBy === 'mastery') {
     items = [...items].sort((a, b) => (b.mastery || 0) - (a.mastery || 0));
   } else {
-    items = [...items].sort((a, b) => (b.isGenerated ? 1 : 0) - (a.isGenerated ? 1 : 0) || b.createdAt.localeCompare(a.createdAt));
+    items = [...items].sort(
+      (a, b) => (b.isGenerated ? 1 : 0) - (a.isGenerated ? 1 : 0) || b.createdAt.localeCompare(a.createdAt)
+    );
   }
 
   return `
     <div class="page-header">
       <div>
-        <h1 class="page-title">Study Library</h1>
-        <p class="page-subtitle">Browse curated sample study packs and jump straight into any study mode.</p>
+        <h1 class="page-title">${isSignedIn ? 'Your Saved Library' : 'Study Library (Guest Mode)'}</h1>
+        <p class="page-subtitle">
+          ${
+            isSignedIn
+              ? `Saved study packs for ${escapeHtml(state.user.email)}.`
+              : 'Browsing sample study packs (and any local pack generated in this browser).'
+          }
+        </p>
       </div>
-      <a href="#/upload" class="btn btn-primary">
-        <i data-lucide="plus" class="icon-sm" aria-hidden="true"></i>
-        <span>Add New Material</span>
-      </a>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+        ${
+          !isSignedIn && state.supabaseConfigured
+            ? `<button type="button" class="btn btn-secondary" id="lib-login-btn">Log in to Sync</button>`
+            : ''
+        }
+        <a href="#/upload" class="btn btn-primary">
+          <i data-lucide="plus" class="icon-sm" aria-hidden="true"></i>
+          <span>Add New Material</span>
+        </a>
+      </div>
     </div>
 
     <!-- Filter & View Bar -->
@@ -114,16 +149,40 @@ export function renderLibraryPage() {
     </div>
 
     ${
-      items.length === 0
+      isSignedIn && state.cloudMaterialsLoading
+        ? `
+          <div class="grid grid-2" aria-label="Loading saved materials">
+            ${[1, 2, 3, 4]
+              .map(
+                () => `
+                <div class="card card-padding">
+                  <div class="skeleton skeleton-title"></div>
+                  <div class="skeleton skeleton-line" style="width: 90%;"></div>
+                  <div class="skeleton skeleton-line" style="width: 70%;"></div>
+                </div>
+              `
+              )
+              .join('')}
+          </div>
+        `
+        : items.length === 0
         ? `
           <div class="empty-state">
             <div class="empty-state-icon">
-              <i data-lucide="search-x" class="icon-xl" aria-hidden="true"></i>
+              <i data-lucide="${basePool.length === 0 ? 'folder-open' : 'search-x'}" class="icon-xl" aria-hidden="true"></i>
             </div>
-            <h3>No matching study materials</h3>
-            <p>No sample items match your current filter or search query. Clear filters or create a new sample pack.</p>
+            <h3>${basePool.length === 0 ? 'No saved study materials yet' : 'No matching study materials'}</h3>
+            <p>${
+              basePool.length === 0
+                ? 'Create your first study pack from a PDF, DOCX, PPTX, YouTube lecture, or pasted text to save it here.'
+                : 'No items match your current filter or search query.'
+            }</p>
             <div style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: center;">
-              <button type="button" class="btn btn-secondary" id="lib-clear-filters">Clear Filters</button>
+              ${
+                basePool.length > 0
+                  ? `<button type="button" class="btn btn-secondary" id="lib-clear-filters">Clear Filters</button>`
+                  : ''
+              }
               <a href="#/upload" class="btn btn-primary">Create Material</a>
             </div>
           </div>
@@ -151,15 +210,24 @@ export function renderLibraryPage() {
                         ${escapeHtml(mat.description)}
                       </p>
                       <div style="display: flex; flex-wrap: wrap; gap: 6px;">
-                        ${mat.tags.map((t) => `<span class="badge badge-neutral">${escapeHtml(t)}</span>`).join('')}
+                        ${(mat.tags || []).map((t) => `<span class="badge badge-neutral">${escapeHtml(t)}</span>`).join('')}
                       </div>
                     </div>
 
-                    <div style="display: flex; flex-wrap: wrap; gap: 8px; padding-top: var(--space-3); border-top: 1px solid var(--color-border);">
-                      <button type="button" class="btn btn-soft btn-sm" data-lib-open="${mat.id}" data-route="#/notes">Notes</button>
-                      <button type="button" class="btn btn-secondary btn-sm" data-lib-open="${mat.id}" data-route="#/flashcards">Flashcards</button>
-                      <button type="button" class="btn btn-secondary btn-sm" data-lib-open="${mat.id}" data-route="#/quiz">Quiz</button>
-                      <button type="button" class="btn btn-secondary btn-sm" data-lib-open="${mat.id}" data-route="#/chat">Chat</button>
+                    <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-top: var(--space-3); border-top: 1px solid var(--color-border);">
+                      <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                        <button type="button" class="btn btn-soft btn-sm" data-lib-open="${mat.id}" data-route="#/notes">Open</button>
+                        <button type="button" class="btn btn-secondary btn-sm" data-lib-open="${mat.id}" data-route="#/flashcards">Flashcards</button>
+                        <button type="button" class="btn btn-secondary btn-sm" data-lib-open="${mat.id}" data-route="#/quiz">Quiz</button>
+                        <button type="button" class="btn btn-secondary btn-sm" data-lib-open="${mat.id}" data-route="#/chat">Chat</button>
+                      </div>
+                      ${
+                        mat.isSavedCloud
+                          ? `<button type="button" class="btn btn-ghost btn-icon-sm" data-lib-delete="${mat.id}" aria-label="Delete ${escapeHtml(mat.title)}">
+                               <i data-lucide="trash-2" class="icon-sm" style="color: var(--color-danger);" aria-hidden="true"></i>
+                             </button>`
+                          : ''
+                      }
                     </div>
                   </article>
                 `;
@@ -179,17 +247,30 @@ export function renderLibraryPage() {
                         <i data-lucide="${vis.icon}" class="icon" aria-hidden="true"></i>
                       </div>
                       <div style="min-width: 0;">
-                        <div style="font-weight: 700; font-size: var(--text-base);">${mat.isGenerated ? '<span class="badge badge-primary" style="margin-right: 6px; font-size: 10px;">Generated</span>' : ''}${escapeHtml(mat.title)}</div>
+                        <div style="font-weight: 700; font-size: var(--text-base);">${
+                          mat.isSavedCloud
+                            ? '<span class="badge badge-primary" style="margin-right: 6px; font-size: 10px;">Saved</span>'
+                            : mat.isGenerated
+                            ? '<span class="badge badge-primary" style="margin-right: 6px; font-size: 10px;">Local</span>'
+                            : ''
+                        }${escapeHtml(mat.title)}</div>
                         <div class="text-muted" style="font-size: var(--text-xs);">
                           ${escapeHtml(mat.subject)} • ${escapeHtml(mat.sourceType)} • ${mat.flashcards?.length ?? mat.flashcardCount ?? 0} cards • ${mat.quiz?.length ?? mat.quizCount ?? 0} questions
                         </div>
                       </div>
                     </div>
-                    <div style="display: flex; flex-wrap: wrap; gap: 6px;">
-                      <button type="button" class="btn btn-soft btn-sm" data-lib-open="${mat.id}" data-route="#/notes">Notes</button>
+                    <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
+                      <button type="button" class="btn btn-soft btn-sm" data-lib-open="${mat.id}" data-route="#/notes">Open</button>
                       <button type="button" class="btn btn-secondary btn-sm" data-lib-open="${mat.id}" data-route="#/flashcards">Cards</button>
                       <button type="button" class="btn btn-secondary btn-sm" data-lib-open="${mat.id}" data-route="#/quiz">Quiz</button>
                       <button type="button" class="btn btn-secondary btn-sm" data-lib-open="${mat.id}" data-route="#/chat">Chat</button>
+                      ${
+                        mat.isSavedCloud
+                          ? `<button type="button" class="btn btn-ghost btn-icon-sm" data-lib-delete="${mat.id}" aria-label="Delete ${escapeHtml(mat.title)}">
+                               <i data-lucide="trash-2" class="icon-sm" style="color: var(--color-danger);" aria-hidden="true"></i>
+                             </button>`
+                          : ''
+                      }
                     </div>
                   </article>
                 `;
@@ -202,6 +283,11 @@ export function renderLibraryPage() {
 }
 
 export function bindLibraryEvents(container, navigate, rerender) {
+  const loginBtn = container.querySelector('#lib-login-btn');
+  if (loginBtn) {
+    loginBtn.addEventListener('click', () => openAuthModal('login'));
+  }
+
   container.querySelectorAll('[data-lib-source]').forEach((btn) => {
     btn.addEventListener('click', () => {
       libraryUi.sourceFilter = btn.getAttribute('data-lib-source');
@@ -247,10 +333,68 @@ export function bindLibraryEvents(container, navigate, rerender) {
   }
 
   container.querySelectorAll('[data-lib-open]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const matId = btn.getAttribute('data-lib-open');
+      const targetRoute = btn.getAttribute('data-route');
+      btn.disabled = true;
+      setActiveMaterial(matId);
+
+      const mat = state.cloudMaterials.find((m) => m.id === matId);
+      if (state.user && mat) {
+        try {
+          await Promise.all([
+            ensureFullMaterialLoaded(matId),
+            loadCloudMaterialProgress(matId)
+          ]);
+        } catch (err) {
+          btn.disabled = false;
+          showToast({
+            title: 'Could not open saved material',
+            message: err?.message || 'Please check your connection and try again.',
+            type: 'error'
+          });
+          return;
+        }
+      }
+
+      navigate(targetRoute);
+    });
+  });
+
+  container.querySelectorAll('[data-lib-delete]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      setActiveMaterial(btn.getAttribute('data-lib-open'));
-      navigate(btn.getAttribute('data-route'));
+      const id = btn.getAttribute('data-lib-delete');
+      const target = state.cloudMaterials.find((m) => m.id === id);
+      if (!target) return;
+
+      openModal({
+        title: 'Delete saved material?',
+        bodyHtml: `<p class="text-secondary">Permanently delete <strong>${escapeHtml(
+          target.title
+        )}</strong> and its synced progress from your library?</p>`,
+        confirmText: 'Delete',
+        confirmVariant: 'btn-danger',
+        onConfirm: async () => {
+          try {
+            await deleteMaterialFromCloud(id);
+            state.cloudMaterials = state.cloudMaterials.filter((m) => m.id !== id);
+            if (state.generatedMaterial?.id === id) {
+              state.generatedMaterial = null;
+            }
+            if (state.activeMaterialId === id) {
+              setActiveMaterial(state.cloudMaterials[0]?.id || SAMPLE_MATERIALS[0].id);
+            }
+            showToast({ title: 'Deleted from library', type: 'info' });
+            rerender();
+          } catch (err) {
+            showToast({
+              title: 'Delete failed',
+              message: err?.message || 'Could not delete material.',
+              type: 'error'
+            });
+          }
+        }
+      });
     });
   });
 }
-

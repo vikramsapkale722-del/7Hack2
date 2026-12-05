@@ -17,6 +17,7 @@ import {
 import { SAMPLE_MATERIALS } from '../data/materials.js';
 import { SAMPLE_FLASHCARDS } from '../data/flashcards.js';
 import { showToast } from '../components/toast.js';
+import { fetchMaterialProgress, saveMaterialProgressDebounced, ensureFullMaterialLoaded, loadCloudMaterialProgress } from '../db.js';
 
 const deckUi = {
   filter: 'all', // 'all' | 'review'
@@ -93,6 +94,16 @@ export function renderFlashcardsPage() {
       </div>
     </div>
   `;
+
+  if (mat?.isSavedCloud && mat?.isSummaryOnly) {
+    return `
+      ${bannerHtml}
+      ${headerHtml}
+      <div class="card card-padding" style="max-width: 680px; margin: var(--space-5) auto; text-align: center; padding: var(--space-8);">
+        <p class="text-secondary">Loading saved flashcards...</p>
+      </div>
+    `;
+  }
 
   if (allCards.length === 0) {
     return `
@@ -303,6 +314,46 @@ export function bindFlashcardsEvents(container, rerender) {
   const cards = getDeckCards(mat);
   const currentCard = cards[deckUi.currentIndex];
 
+  if (state.user && mat?.isSavedCloud && (mat.isSummaryOnly || !state.cloudProgressLoadedIds.has(mat.id))) {
+    Promise.all([
+      mat.isSummaryOnly ? ensureFullMaterialLoaded(mat.id) : Promise.resolve(mat),
+      loadCloudMaterialProgress(mat.id)
+    ])
+      .then(() => {
+        if (container.isConnected) {
+          rerender();
+        }
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+  }
+
+  const syncFlashcardProgress = () => {
+    if (!state.user || !mat?.isSavedCloud) return;
+    const flashcardStatus = {};
+    allCards.forEach((c) => {
+      if (state.flashcardProgress[c.id]) {
+        flashcardStatus[c.id] = state.flashcardProgress[c.id];
+      }
+    });
+    saveMaterialProgressDebounced(
+      mat.id,
+      {
+        flashcardStatus,
+        quizScores: state.materialQuizScores[mat.id] || []
+      },
+      {
+        onSynced: () => {
+          showToast({ title: 'Progress synced', type: 'success', duration: 1600 });
+        },
+        onError: () => {
+          showToast({ title: 'Could not sync progress', message: 'Saved locally in this browser.', type: 'warning', duration: 2400 });
+        }
+      }
+    );
+  };
+
   const advanceCard = () => {
     deckUi.flipped = false;
     if (deckUi.currentIndex >= cards.length - 1) {
@@ -366,6 +417,7 @@ export function bindFlashcardsEvents(container, rerender) {
   if (resetBtn) {
     resetBtn.addEventListener('click', () => {
       resetDeckProgress(allCards.map((c) => c.id));
+      syncFlashcardProgress();
       deckUi.filter = 'all';
       deckUi.currentIndex = 0;
       deckUi.flipped = false;
@@ -394,6 +446,7 @@ export function bindFlashcardsEvents(container, rerender) {
   if (knownBtn && currentCard) {
     knownBtn.addEventListener('click', () => {
       setCardStatus(currentCard.id, 'known');
+      syncFlashcardProgress();
       advanceCard();
     });
   }
@@ -402,6 +455,7 @@ export function bindFlashcardsEvents(container, rerender) {
   if (reviewBtn && currentCard) {
     reviewBtn.addEventListener('click', () => {
       setCardStatus(currentCard.id, 'review');
+      syncFlashcardProgress();
       advanceCard();
     });
   }
@@ -454,10 +508,12 @@ export function bindFlashcardsEvents(container, rerender) {
     } else if ((e.key === 'k' || e.key === 'K') && currentCard) {
       e.preventDefault();
       setCardStatus(currentCard.id, 'known');
+      syncFlashcardProgress();
       advanceCard();
     } else if ((e.key === 'r' || e.key === 'R') && currentCard) {
       e.preventDefault();
       setCardStatus(currentCard.id, 'review');
+      syncFlashcardProgress();
       advanceCard();
     }
   };

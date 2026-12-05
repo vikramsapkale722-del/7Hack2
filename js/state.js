@@ -65,6 +65,17 @@ export const state = {
   language: localStorage.getItem(STORAGE_KEYS.language) || 'en',
   sidebarCollapsed: localStorage.getItem(STORAGE_KEYS.sidebarCollapsed) === 'true',
   mobileSidebarOpen: false,
+  supabaseConfigured: false,
+  supabaseOffline: false,
+  authReady: false,
+  user: null,
+  cloudMaterials: [],
+  cloudMaterialsLoading: false,
+  cloudMaterialsLoaded: false,
+  cloudPlannerTasks: [],
+  cloudPlannerLoaded: false,
+  cloudProgressLoadedIds: new Set(),
+  materialQuizScores: {},
   generatedMaterial: storedGenerated,
   activeMaterialId:
     storedActiveId &&
@@ -82,35 +93,71 @@ export const state = {
 };
 
 export function getAllMaterials() {
-  return state.generatedMaterial
-    ? [state.generatedMaterial, ...SAMPLE_MATERIALS]
-    : [...SAMPLE_MATERIALS];
+  const list = [];
+  const seen = new Set();
+  const pushUnique = (m) => {
+    if (m && m.id && !seen.has(m.id)) {
+      seen.add(m.id);
+      list.push(m);
+    }
+  };
+  if (state.user && state.cloudMaterials.length) {
+    state.cloudMaterials.forEach(pushUnique);
+  }
+  if (state.generatedMaterial) {
+    pushUnique(state.generatedMaterial);
+  }
+  SAMPLE_MATERIALS.forEach(pushUnique);
+  return list;
 }
 
 export function getActiveMaterial() {
+  if (state.user && state.cloudMaterials.length) {
+    const foundCloud = state.cloudMaterials.find((m) => m.id === state.activeMaterialId);
+    if (foundCloud) return foundCloud;
+  }
   if (state.generatedMaterial && state.activeMaterialId === state.generatedMaterial.id) {
     return state.generatedMaterial;
   }
-  return (
-    SAMPLE_MATERIALS.find((m) => m.id === state.activeMaterialId) ||
-    state.generatedMaterial ||
-    SAMPLE_MATERIALS[0]
-  );
+  const foundSample = SAMPLE_MATERIALS.find((m) => m.id === state.activeMaterialId);
+  if (foundSample) return foundSample;
+  if (state.user && state.cloudMaterials.length) return state.cloudMaterials[0];
+  return state.generatedMaterial || SAMPLE_MATERIALS[0];
 }
 
 export function isGeneratedMaterial(mat = getActiveMaterial()) {
-  return Boolean(mat && state.generatedMaterial && mat.id === state.generatedMaterial.id);
+  if (!mat) return false;
+  if (mat.isGenerated || mat.isSavedCloud) return true;
+  return Boolean(state.generatedMaterial && mat.id === state.generatedMaterial.id);
 }
 
 export function setActiveMaterial(id) {
+  const isCloud = state.user && state.cloudMaterials.some((m) => m.id === id);
   const isGen = state.generatedMaterial && state.generatedMaterial.id === id;
   const isSample = SAMPLE_MATERIALS.some((m) => m.id === id);
-  state.activeMaterialId = isGen || isSample ? id : SAMPLE_MATERIALS[0].id;
+  state.activeMaterialId = isCloud || isGen || isSample ? id : SAMPLE_MATERIALS[0].id;
   try {
     localStorage.setItem(STORAGE_KEYS.activeMaterial, state.activeMaterialId);
   } catch {
     // ignore
   }
+}
+
+export function getActivePlannerTasks() {
+  if (state.user && state.cloudPlannerLoaded) {
+    return state.cloudPlannerTasks;
+  }
+  return state.plannerTasks;
+}
+
+export function clearCloudSessionState() {
+  state.cloudMaterials = [];
+  state.cloudMaterialsLoading = false;
+  state.cloudMaterialsLoaded = false;
+  state.cloudPlannerTasks = [];
+  state.cloudPlannerLoaded = false;
+  state.cloudProgressLoadedIds = new Set();
+  state.materialQuizScores = {};
 }
 
 export function saveGeneratedMaterialLocal(pack) {
@@ -214,6 +261,12 @@ export function resetDeckProgress(cardIds) {
 export function saveQuizScore(result) {
   state.lastQuizScore = result;
   writeJSON(STORAGE_KEYS.lastQuiz, result);
+  if (result?.materialId) {
+    const existing = Array.isArray(state.materialQuizScores[result.materialId])
+      ? state.materialQuizScores[result.materialId]
+      : [];
+    state.materialQuizScores[result.materialId] = [result, ...existing].slice(0, 20);
+  }
 }
 
 export function savePlannerTasks(tasks) {

@@ -4,9 +4,10 @@
  * completion checkboxes, per-day and weekly progress indicators, localStorage persistence.
  */
 
-import { state, savePlannerTasks, escapeHtml } from '../state.js';
+import { state, getActivePlannerTasks, savePlannerTasks, escapeHtml } from '../state.js';
 import { openModal } from '../components/modal.js';
 import { showToast } from '../components/toast.js';
+import { upsertPlannerTaskCloud, deletePlannerTaskCloud } from '../db.js';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const JS_DAY_TO_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -94,7 +95,7 @@ function openTaskModal(existingTask, onSave) {
 
 export function renderPlannerPage() {
   const todayShort = JS_DAY_TO_SHORT[new Date().getDay()];
-  const tasks = state.plannerTasks;
+  const tasks = getActivePlannerTasks();
   const todaysTasks = tasks.filter((t) => t.day === todayShort);
   const completedCount = tasks.filter((t) => t.completed).length;
   const weeklyPct = tasks.length > 0 ? Math.round((completedCount / tasks.length) * 100) : 0;
@@ -103,7 +104,9 @@ export function renderPlannerPage() {
     <div class="page-header">
       <div>
         <h1 class="page-title">Study Planner</h1>
-        <p class="page-subtitle">Organize daily revision blocks and track weekly progress (saved locally in this browser).</p>
+        <p class="page-subtitle">Organize daily revision blocks and track weekly progress (${
+          state.user ? 'synced to your account' : 'saved locally in this browser'
+        }).</p>
       </div>
       <button type="button" class="btn btn-primary" id="planner-add-btn">
         <i data-lucide="plus" class="icon-sm" aria-hidden="true"></i>
@@ -232,35 +235,71 @@ export function bindPlannerEvents(container, rerender) {
   const addBtn = container.querySelector('#planner-add-btn');
   if (addBtn) {
     addBtn.addEventListener('click', () => {
-      openTaskModal(null, (newTask) => {
-        savePlannerTasks([...state.plannerTasks, newTask]);
-        showToast({ title: 'Study task added', type: 'success', duration: 2200 });
-        rerender();
+      openTaskModal(null, async (newTask) => {
+        if (state.user) {
+          try {
+            const saved = await upsertPlannerTaskCloud(newTask);
+            state.cloudPlannerTasks = [...state.cloudPlannerTasks, saved];
+            showToast({ title: 'Study task synced', type: 'success', duration: 2200 });
+            rerender();
+          } catch (err) {
+            showToast({ title: 'Could not save task', message: err?.message || 'Try again.', type: 'error' });
+          }
+        } else {
+          savePlannerTasks([...state.plannerTasks, newTask]);
+          showToast({ title: 'Study task added', type: 'success', duration: 2200 });
+          rerender();
+        }
       });
     });
   }
 
   container.querySelectorAll('[data-toggle-task]').forEach((cb) => {
-    cb.addEventListener('change', () => {
+    cb.addEventListener('change', async () => {
       const id = cb.getAttribute('data-toggle-task');
-      const updated = state.plannerTasks.map((t) =>
-        t.id === id ? { ...t, completed: cb.checked } : t
-      );
-      savePlannerTasks(updated);
-      rerender();
+      if (state.user) {
+        const existing = state.cloudPlannerTasks.find((t) => t.id === id);
+        if (!existing) return;
+        try {
+          const saved = await upsertPlannerTaskCloud({ ...existing, completed: cb.checked });
+          state.cloudPlannerTasks = state.cloudPlannerTasks.map((t) => (t.id === id ? saved : t));
+          showToast({ title: 'Synced', type: 'success', duration: 1500 });
+          rerender();
+        } catch (err) {
+          cb.checked = !cb.checked;
+          showToast({ title: 'Could not sync task', message: err?.message || 'Try again.', type: 'error' });
+        }
+      } else {
+        const updated = state.plannerTasks.map((t) =>
+          t.id === id ? { ...t, completed: cb.checked } : t
+        );
+        savePlannerTasks(updated);
+        rerender();
+      }
     });
   });
 
   container.querySelectorAll('[data-edit-task]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-edit-task');
-      const found = state.plannerTasks.find((t) => t.id === id);
+      const found = getActivePlannerTasks().find((t) => t.id === id);
       if (!found) return;
-      openTaskModal(found, (edited) => {
-        const updated = state.plannerTasks.map((t) => (t.id === id ? edited : t));
-        savePlannerTasks(updated);
-        showToast({ title: 'Task updated', type: 'success', duration: 2000 });
-        rerender();
+      openTaskModal(found, async (edited) => {
+        if (state.user) {
+          try {
+            const saved = await upsertPlannerTaskCloud(edited);
+            state.cloudPlannerTasks = state.cloudPlannerTasks.map((t) => (t.id === id ? saved : t));
+            showToast({ title: 'Task synced', type: 'success', duration: 2000 });
+            rerender();
+          } catch (err) {
+            showToast({ title: 'Could not update task', message: err?.message || 'Try again.', type: 'error' });
+          }
+        } else {
+          const updated = state.plannerTasks.map((t) => (t.id === id ? edited : t));
+          savePlannerTasks(updated);
+          showToast({ title: 'Task updated', type: 'success', duration: 2000 });
+          rerender();
+        }
       });
     });
   });
@@ -268,17 +307,28 @@ export function bindPlannerEvents(container, rerender) {
   container.querySelectorAll('[data-delete-task]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.getAttribute('data-delete-task');
-      const found = state.plannerTasks.find((t) => t.id === id);
+      const found = getActivePlannerTasks().find((t) => t.id === id);
       if (!found) return;
       openModal({
         title: 'Delete study task?',
         bodyHtml: `<p class="text-secondary">Are you sure you want to delete <strong>${escapeHtml(found.title)}</strong>?</p>`,
         confirmText: 'Delete',
         confirmVariant: 'btn-danger',
-        onConfirm: () => {
-          savePlannerTasks(state.plannerTasks.filter((t) => t.id !== id));
-          showToast({ title: 'Task deleted', type: 'info', duration: 2000 });
-          rerender();
+        onConfirm: async () => {
+          if (state.user) {
+            try {
+              await deletePlannerTaskCloud(id);
+              state.cloudPlannerTasks = state.cloudPlannerTasks.filter((t) => t.id !== id);
+              showToast({ title: 'Task deleted', type: 'info', duration: 2000 });
+              rerender();
+            } catch (err) {
+              showToast({ title: 'Could not delete task', message: err?.message || 'Try again.', type: 'error' });
+            }
+          } else {
+            savePlannerTasks(state.plannerTasks.filter((t) => t.id !== id));
+            showToast({ title: 'Task deleted', type: 'info', duration: 2000 });
+            rerender();
+          }
         }
       });
     });

@@ -20,6 +20,7 @@ import {
   generateStudyMaterial,
   getFriendlyErrorMessage
 } from '../api.js';
+import { insertMaterialToCloud } from '../db.js';
 import { showToast } from '../components/toast.js';
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 MB
@@ -45,6 +46,8 @@ const uploadDraft = {
   youtubeHint: null, // { url, title } shown on Paste Text tab after "Paste transcript instead"
   requestError: '',
   requestErrorCode: '',
+  pendingCloudSavePack: null,
+  cloudSaveError: '',
   abortController: null,
   healthChecked: false
 };
@@ -424,6 +427,28 @@ export function renderUploadPage(queryParams) {
               : ''
           }
         </div>
+
+        ${
+          uploadDraft.pendingCloudSavePack
+            ? `
+              <div style="margin-top: var(--space-4); padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-warning-bg, var(--color-danger-bg)); border: 1px solid var(--color-warning, var(--color-danger-border));" role="alert">
+                <div style="display: flex; align-items: flex-start; gap: 8px; font-size: var(--text-sm); font-weight: 600;">
+                  <i data-lucide="cloud-off" class="icon-sm" style="margin-top: 2px;" aria-hidden="true"></i>
+                  <span>Could not save "${escapeHtml(uploadDraft.pendingCloudSavePack.title)}" to your cloud library${
+                    uploadDraft.cloudSaveError ? `: ${escapeHtml(uploadDraft.cloudSaveError)}` : '.'
+                  } Your local copy is safe in this browser.</span>
+                </div>
+                <div style="display: flex; gap: 8px; margin-top: var(--space-3); flex-wrap: wrap;">
+                  <button type="button" class="btn btn-primary btn-sm" id="retry-cloud-save-btn">
+                    <i data-lucide="rotate-cw" class="icon-sm" aria-hidden="true"></i>
+                    <span>Retry Cloud Save</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="open-local-pack-btn">Open Local Copy</button>
+                </div>
+              </div>
+            `
+            : ''
+        }
 
         ${
           uploadDraft.requestError
@@ -873,18 +898,54 @@ export function bindUploadEvents(container, navigate, rerender) {
         sourceText: contentText
       };
 
-      saveGeneratedMaterialLocal(normalizedPack);
+      let finalPack = normalizedPack;
+      let savedToCloud = false;
+      uploadDraft.pendingCloudSavePack = null;
+      uploadDraft.cloudSaveError = '';
+
+      if (state.user) {
+        try {
+          const cloudPack = await insertMaterialToCloud(normalizedPack);
+          state.cloudMaterials = [cloudPack, ...state.cloudMaterials];
+          state.cloudMaterialsLoaded = true;
+          finalPack = cloudPack;
+          savedToCloud = true;
+        } catch (cloudErr) {
+          uploadDraft.pendingCloudSavePack = normalizedPack;
+          uploadDraft.cloudSaveError = cloudErr?.message || 'Cloud sync unavailable.';
+        }
+      }
+
+      saveGeneratedMaterialLocal(finalPack);
       stopElapsedTimer();
       uploadDraft.genStep = 3;
       uploadDraft.isGenerating = false;
       uploadDraft.abortController = null;
 
-      showToast({
-        title: 'Study pack generated',
-        message: `"${normalizedPack.title}" is ready.`,
-        type: 'success',
-        duration: 3500
-      });
+      if (savedToCloud) {
+        showToast({
+          title: 'Saved to your library',
+          message: `"${finalPack.title}" is saved to your account.`,
+          type: 'success',
+          duration: 3500
+        });
+      } else if (state.user) {
+        showToast({
+          title: 'Could not save to library',
+          message: `"${finalPack.title}" was kept locally. Use Retry Cloud Save below.`,
+          type: 'warning',
+          duration: 5000
+        });
+        rerender();
+        return;
+      } else {
+        showToast({
+          title: 'Study pack generated',
+          message: `"${finalPack.title}" is ready.`,
+          type: 'success',
+          duration: 3500
+        });
+      }
 
       // Navigate to appropriate page (Notes by default, or first enabled output)
       if (uploadDraft.outputs.notes) navigate('#/notes');
@@ -922,6 +983,53 @@ export function bindUploadEvents(container, navigate, rerender) {
 
   const retryBtn = container.querySelector('#retry-generate-btn');
   if (retryBtn) retryBtn.addEventListener('click', runGeneration);
+
+  const retryCloudBtn = container.querySelector('#retry-cloud-save-btn');
+  if (retryCloudBtn && uploadDraft.pendingCloudSavePack) {
+    retryCloudBtn.addEventListener('click', async () => {
+      retryCloudBtn.disabled = true;
+      retryCloudBtn.textContent = 'Saving...';
+      try {
+        const cloudPack = await insertMaterialToCloud(uploadDraft.pendingCloudSavePack);
+        state.cloudMaterials = [cloudPack, ...state.cloudMaterials];
+        state.cloudMaterialsLoaded = true;
+        saveGeneratedMaterialLocal(cloudPack);
+        uploadDraft.pendingCloudSavePack = null;
+        uploadDraft.cloudSaveError = '';
+        showToast({
+          title: 'Saved to your library',
+          message: `"${cloudPack.title}" is saved to your account.`,
+          type: 'success',
+          duration: 3500
+        });
+        if (cloudPack.options?.notes !== false) navigate('#/notes');
+        else if (cloudPack.options?.flashcards !== false) navigate('#/flashcards');
+        else if (cloudPack.options?.quiz !== false) navigate('#/quiz');
+        else navigate('#/chat');
+      } catch (err) {
+        uploadDraft.cloudSaveError = err?.message || 'Cloud sync unavailable.';
+        showToast({
+          title: 'Could not save to library',
+          message: uploadDraft.cloudSaveError,
+          type: 'error'
+        });
+        rerender();
+      }
+    });
+  }
+
+  const openLocalPackBtn = container.querySelector('#open-local-pack-btn');
+  if (openLocalPackBtn) {
+    openLocalPackBtn.addEventListener('click', () => {
+      const pack = uploadDraft.pendingCloudSavePack;
+      uploadDraft.pendingCloudSavePack = null;
+      uploadDraft.cloudSaveError = '';
+      if (pack?.options?.notes !== false) navigate('#/notes');
+      else if (pack?.options?.flashcards !== false) navigate('#/flashcards');
+      else if (pack?.options?.quiz !== false) navigate('#/quiz');
+      else navigate('#/chat');
+    });
+  }
 
   const pasteInsteadBtn = container.querySelector('#paste-transcript-instead-btn');
   if (pasteInsteadBtn) {

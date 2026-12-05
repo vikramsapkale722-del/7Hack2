@@ -4,6 +4,7 @@
  */
 
 import {
+  state,
   getAllMaterials,
   getActiveMaterial,
   isGeneratedMaterial,
@@ -16,6 +17,7 @@ import { SAMPLE_MATERIALS } from '../data/materials.js';
 import { SAMPLE_QUIZZES } from '../data/quiz.js';
 import { openModal } from '../components/modal.js';
 import { showToast } from '../components/toast.js';
+import { saveMaterialProgressDebounced, ensureFullMaterialLoaded, loadCloudMaterialProgress } from '../db.js';
 
 const quizSession = {
   lastMatId: null,
@@ -76,6 +78,15 @@ export function renderQuizPage() {
       ? `AI-generated quiz for "${mat.title}". Score saved locally.`
       : 'Quiz questions & explanations are sample study items. Last quiz score is stored locally.'
   });
+
+  if (mat?.isSavedCloud && mat?.isSummaryOnly) {
+    return `
+      ${bannerHtml}
+      <div class="card card-padding quiz-shell" style="text-align: center; padding: var(--space-8);">
+        <p class="text-secondary">Loading saved quiz...</p>
+      </div>
+    `;
+  }
 
   if (pool.length === 0) {
     return `
@@ -436,6 +447,21 @@ export function bindQuizEvents(container, rerender) {
   const mat = getActiveMaterial();
   const pool = getQuizPool(mat);
 
+  if (state.user && mat?.isSavedCloud && (mat.isSummaryOnly || !state.cloudProgressLoadedIds.has(mat.id))) {
+    Promise.all([
+      mat.isSummaryOnly ? ensureFullMaterialLoaded(mat.id) : Promise.resolve(mat),
+      loadCloudMaterialProgress(mat.id)
+    ])
+      .then(() => {
+        if (container.isConnected && quizSession.phase === 'setup') {
+          rerender();
+        }
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+  }
+
   const matSel = container.querySelector('#quiz-mat-select');
   if (matSel) {
     matSel.addEventListener('change', () => {
@@ -463,6 +489,30 @@ export function bindQuizEvents(container, rerender) {
       percentage,
       date: new Date().toISOString()
     });
+    if (state.user && mat?.isSavedCloud) {
+      const flashcardStatus = {};
+      (mat.flashcards || []).forEach((c) => {
+        if (state.flashcardProgress[c.id]) {
+          flashcardStatus[c.id] = state.flashcardProgress[c.id];
+        }
+      });
+      saveMaterialProgressDebounced(
+        mat.id,
+        {
+          flashcardStatus,
+          quizScores: state.materialQuizScores[mat.id] || []
+        },
+        {
+          delayMs: 250,
+          onSynced: () => {
+            showToast({ title: 'Quiz score synced', type: 'success', duration: 1800 });
+          },
+          onError: () => {
+            showToast({ title: 'Could not sync quiz score', message: 'Score kept in this session.', type: 'warning', duration: 2400 });
+          }
+        }
+      );
+    }
     quizSession.phase = 'results';
     quizSession.wrongOnlyFilter = false;
     rerender();

@@ -13,6 +13,9 @@ import {
   getInitials,
   refreshIcons
 } from '../state.js';
+import { isSupabaseConfigured } from '../supabaseConfig.js';
+import { openAuthModal, signOut } from '../auth.js';
+import { ensureFullMaterialLoaded, loadCloudMaterialProgress } from '../db.js';
 import { SAMPLE_NOTES } from '../data/notes.js';
 import { SAMPLE_FLASHCARDS } from '../data/flashcards.js';
 import { showToast } from './toast.js';
@@ -31,17 +34,24 @@ function searchSampleContent(query) {
   );
 
   const headings = [];
-  if (state.generatedMaterial) {
-    const gm = state.generatedMaterial;
+  const generatedPool = [];
+  if (state.user && state.cloudMaterials.length) {
+    generatedPool.push(...state.cloudMaterials);
+  }
+  if (state.generatedMaterial && !generatedPool.some((m) => m.id === state.generatedMaterial.id)) {
+    generatedPool.push(state.generatedMaterial);
+  }
+
+  generatedPool.forEach((gm) => {
     if (gm.title.toLowerCase().includes(q)) {
-      headings.push({ matId: gm.id, label: gm.title, kind: 'AI Generated Notes' });
+      headings.push({ matId: gm.id, label: gm.title, kind: gm.isSavedCloud ? 'Saved Library Notes' : 'AI Generated Notes' });
     }
     (gm.notes?.keyConcepts || []).forEach((c) => {
       if (c.term.toLowerCase().includes(q) || c.detail.toLowerCase().includes(q)) {
         headings.push({ matId: gm.id, label: c.term, kind: gm.title });
       }
     });
-  }
+  });
 
   Object.entries(SAMPLE_NOTES).forEach(([matId, noteObj]) => {
     const en = noteObj.translations.en;
@@ -56,9 +66,8 @@ function searchSampleContent(query) {
   });
 
   const flashcards = [];
-  if (state.generatedMaterial?.flashcards?.length) {
-    const gm = state.generatedMaterial;
-    gm.flashcards.forEach((card) => {
+  generatedPool.forEach((gm) => {
+    (gm.flashcards || []).forEach((card) => {
       if (
         card.front.toLowerCase().includes(q) ||
         card.back.toLowerCase().includes(q) ||
@@ -67,7 +76,7 @@ function searchSampleContent(query) {
         flashcards.push({ matId: gm.id, label: card.front, tag: card.tag || 'Generated' });
       }
     });
-  }
+  });
 
   Object.entries(SAMPLE_FLASHCARDS).forEach(([matId, cards]) => {
     cards.forEach((card) => {
@@ -180,16 +189,44 @@ export function renderHeader() {
             aria-label="Open profile menu"
             aria-expanded="false"
           >
-            <span class="avatar-circle" style="background: ${escapeHtml(state.profile.avatarColor)}">${escapeHtml(initials)}</span>
-            <span class="avatar-name" style="font-size: var(--text-xs); font-weight: 600;">${escapeHtml(state.profile.name.split(' ')[0])}</span>
+            <span class="avatar-circle" style="background: ${escapeHtml(state.profile.avatarColor)}">${escapeHtml(
+              state.user ? getInitials(state.user.email) : initials
+            )}</span>
+            <span class="avatar-name" style="font-size: var(--text-xs); font-weight: 600;">${escapeHtml(
+              state.user ? state.user.email.split('@')[0] : state.profile.name.split(' ')[0]
+            )}</span>
             <i data-lucide="chevron-down" class="icon-sm text-muted" aria-hidden="true"></i>
           </button>
           <div class="dropdown-menu" data-dropdown-menu="profile" hidden>
             <div style="padding: 8px 12px;">
-              <div style="font-weight: 600; font-size: var(--text-sm);">${escapeHtml(state.profile.name)}</div>
-              <div class="text-muted" style="font-size: var(--text-xs);">${escapeHtml(state.profile.email)}</div>
+              ${
+                state.user
+                  ? `<div style="font-weight: 600; font-size: var(--text-sm);">Signed in</div>
+                     <div class="text-muted truncate" style="font-size: var(--text-xs);">${escapeHtml(state.user.email)}</div>`
+                  : `<div style="font-weight: 600; font-size: var(--text-sm);">${escapeHtml(state.profile.name)} (Guest)</div>
+                     <div class="text-muted" style="font-size: var(--text-xs);">${
+                       !isSupabaseConfigured()
+                         ? 'Accounts are not configured'
+                         : state.supabaseOffline
+                         ? 'Accounts unreachable — Guest Mode'
+                         : 'Not signed in — local storage only'
+                     }</div>`
+              }
             </div>
             <div class="dropdown-divider"></div>
+            ${
+              isSupabaseConfigured()
+                ? state.user
+                  ? `<button type="button" class="dropdown-item" data-action="header-logout">
+                       <i data-lucide="log-out" class="icon-sm" aria-hidden="true"></i> Log out
+                     </button>
+                     <div class="dropdown-divider"></div>`
+                  : `<button type="button" class="dropdown-item" data-action="header-login" style="color: var(--color-primary); font-weight: 600;">
+                       <i data-lucide="log-in" class="icon-sm" aria-hidden="true"></i> Log in / Sign up
+                     </button>
+                     <div class="dropdown-divider"></div>`
+                : ''
+            }
             <a href="#/settings" class="dropdown-item">
               <i data-lucide="user" class="icon-sm" aria-hidden="true"></i> Profile & Settings
             </a>
@@ -201,6 +238,11 @@ export function renderHeader() {
             </a>
           </div>
         </div>
+        ${
+          isSupabaseConfigured() && !state.user
+            ? `<button type="button" class="btn btn-primary btn-sm" data-action="header-login">Log in</button>`
+            : ''
+        }
       </div>
     </header>
   `;
@@ -227,7 +269,7 @@ function renderNotificationItems() {
 
 let activeDocClickHandler = null;
 
-export function bindHeaderEvents(shellEl, navigate) {
+export function bindHeaderEvents(shellEl, navigate, rerender) {
   const mobileBtn = shellEl.querySelector('[data-action="open-mobile-drawer"]');
   if (mobileBtn) {
     mobileBtn.addEventListener('click', () => {
@@ -272,6 +314,27 @@ export function bindHeaderEvents(shellEl, navigate) {
       trigger.setAttribute('aria-expanded', String(wasHidden));
     });
   });
+
+  shellEl.querySelectorAll('[data-action="header-login"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      closeAllDropdowns();
+      openAuthModal('login');
+    });
+  });
+
+  const logoutBtn = shellEl.querySelector('[data-action="header-logout"]');
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', async () => {
+      closeAllDropdowns();
+      try {
+        await signOut();
+        showToast({ title: 'Logged out', type: 'info', duration: 2200 });
+        if (typeof rerender === 'function') rerender();
+      } catch (err) {
+        showToast({ title: 'Logout failed', message: err?.message || '', type: 'error' });
+      }
+    });
+  }
 
   const markAllBtn = shellEl.querySelector('[data-action="mark-all-read"]');
   if (markAllBtn) {
@@ -365,13 +428,23 @@ export function bindHeaderEvents(shellEl, navigate) {
     refreshIcons();
 
     resultsBox.querySelectorAll('[data-jump-route]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const matId = btn.getAttribute('data-jump-mat');
         const route = btn.getAttribute('data-jump-route');
         setActiveMaterial(matId);
         resultsBox.hidden = true;
         searchInput.value = '';
         clearBtn.hidden = true;
+        if (state.user && state.cloudMaterials.some((m) => m.id === matId)) {
+          try {
+            await Promise.all([
+              ensureFullMaterialLoaded(matId),
+              loadCloudMaterialProgress(matId)
+            ]);
+          } catch {
+            // Destination page also handles retry/loading
+          }
+        }
         navigate(route);
       });
     });

@@ -10,11 +10,17 @@ import {
   setLanguage,
   saveProfile,
   clearAllDemoData,
+  clearCloudSessionState,
+  getAllMaterials,
+  setActiveMaterial,
   escapeHtml,
   getInitials
 } from '../state.js';
 import { openModal } from '../components/modal.js';
 import { showToast } from '../components/toast.js';
+import { isSupabaseConfigured } from '../supabaseConfig.js';
+import { openAuthModal, signOut } from '../auth.js';
+import { deleteAllUserMaterials } from '../db.js';
 
 const AVATAR_SWATCHES = [
   'linear-gradient(135deg, #2563EB 0%, #8B5CF6 100%)',
@@ -93,6 +99,54 @@ export function renderSettingsPage() {
       <!-- Preferences & Demo Data Controls -->
       <div style="display: grid; gap: var(--space-4);">
         <section class="card card-padding">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-2);">
+            <h2 style="font-size: var(--text-lg);">Account & Cloud Sync</h2>
+            ${
+              state.user
+                ? '<span class="badge badge-success">Signed in</span>'
+                : !isSupabaseConfigured()
+                ? '<span class="badge badge-neutral">Not configured</span>'
+                : state.supabaseOffline
+                ? '<span class="badge badge-warning">Offline (Guest)</span>'
+                : '<span class="badge badge-neutral">Guest mode</span>'
+            }
+          </div>
+          ${
+            state.user
+              ? `
+                <p class="text-secondary" style="font-size: var(--text-sm); margin-bottom: var(--space-3);">
+                  Signed in as <strong>${escapeHtml(state.user.email || '')}</strong>. Generated study packs, progress, and planner tasks sync to your library.
+                </p>
+                <button type="button" class="btn btn-secondary btn-sm" id="settings-logout-btn">
+                  <i data-lucide="log-out" class="icon-sm" aria-hidden="true"></i>
+                  <span>Log out</span>
+                </button>
+              `
+              : !isSupabaseConfigured()
+              ? `
+                <p class="text-secondary" style="font-size: var(--text-sm); margin-bottom: 0;">
+                  Accounts are not configured. You are using Guest Mode with local browser storage.
+                </p>
+              `
+              : state.supabaseOffline
+              ? `
+                <p class="text-secondary" style="font-size: var(--text-sm); margin-bottom: 0;">
+                  Accounts are temporarily unreachable. You can continue using all StudyGenius AI features in Guest Mode.
+                </p>
+              `
+              : `
+                <p class="text-secondary" style="font-size: var(--text-sm); margin-bottom: var(--space-3);">
+                  Sign in or create an account to save your generated study packs, flashcard/quiz progress, and planner tasks across devices.
+                </p>
+                <button type="button" class="btn btn-primary btn-sm" id="settings-login-btn">
+                  <i data-lucide="log-in" class="icon-sm" aria-hidden="true"></i>
+                  <span>Log in / Sign up</span>
+                </button>
+              `
+          }
+        </section>
+
+        <section class="card card-padding">
           <h2 style="font-size: var(--text-lg); margin-bottom: var(--space-4);">Appearance & Language</h2>
 
           <div class="form-group" style="margin-bottom: var(--space-4);">
@@ -168,12 +222,24 @@ export function renderSettingsPage() {
         <section class="card card-padding" style="border-color: var(--color-danger-border);">
           <h2 style="font-size: var(--text-lg); color: var(--color-danger); margin-bottom: 6px;">Demo & Session Data Reset</h2>
           <p class="text-secondary" style="font-size: var(--text-sm); margin-bottom: var(--space-4);">
-            Reset all local preferences, stored generated study material, flashcard progress, quiz scores, and planner tasks stored in this browser.
+            Reset all local preferences, guest study material, flashcard progress, quiz scores, and local planner tasks stored in this browser. Does not delete cloud library items.
           </p>
-          <button type="button" class="btn btn-danger" id="clear-demo-data-btn">
-            <i data-lucide="rotate-ccw" class="icon-sm" aria-hidden="true"></i>
-            <span>Clear demo data</span>
-          </button>
+          <div style="display: flex; gap: var(--space-2); flex-wrap: wrap;">
+            <button type="button" class="btn btn-danger" id="clear-demo-data-btn">
+              <i data-lucide="rotate-ccw" class="icon-sm" aria-hidden="true"></i>
+              <span>Clear demo data</span>
+            </button>
+            ${
+              state.user
+                ? `
+                  <button type="button" class="btn btn-danger" id="delete-cloud-materials-btn">
+                    <i data-lucide="trash-2" class="icon-sm" aria-hidden="true"></i>
+                    <span>Delete my saved materials</span>
+                  </button>
+                `
+                : ''
+            }
+          </div>
         </section>
       </div>
     </div>
@@ -252,19 +318,67 @@ export function bindSettingsEvents(container, rerender) {
     });
   });
 
+  const loginBtn = container.querySelector('#settings-login-btn');
+  if (loginBtn) {
+    loginBtn.addEventListener('click', () => {
+      openAuthModal('login');
+    });
+  }
+
+  const logoutBtn = container.querySelector('#settings-logout-btn');
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', async () => {
+      try {
+        await signOut();
+        clearCloudSessionState();
+        showToast({ title: 'Logged out', type: 'info', duration: 2000 });
+        rerender();
+      } catch (err) {
+        showToast({ title: 'Log out failed', message: err?.message || 'Try again.', type: 'error' });
+      }
+    });
+  }
+
   const clearBtn = container.querySelector('#clear-demo-data-btn');
   if (clearBtn) {
     clearBtn.addEventListener('click', () => {
       openModal({
         title: 'Clear all local demo data?',
         bodyHtml:
-          '<p class="text-secondary">This resets your theme, language, planner tasks, flashcard progress, quiz score, and profile edits back to defaults.</p>',
+          '<p class="text-secondary">This resets your local theme, language, planner tasks, flashcard progress, quiz score, and profile edits back to defaults. Cloud-saved materials stay untouched.</p>',
         confirmText: 'Clear Demo Data',
         confirmVariant: 'btn-danger',
         onConfirm: () => {
           clearAllDemoData();
           showToast({ title: 'Local demo data cleared', type: 'info' });
           rerender();
+        }
+      });
+    });
+  }
+
+  const deleteCloudBtn = container.querySelector('#delete-cloud-materials-btn');
+  if (deleteCloudBtn) {
+    deleteCloudBtn.addEventListener('click', () => {
+      openModal({
+        title: 'Delete all saved cloud materials?',
+        bodyHtml:
+          '<p class="text-secondary">This permanently deletes all saved study packs and synced progress in your account. This action cannot be undone.</p>',
+        confirmText: 'Delete All Saved Materials',
+        confirmVariant: 'btn-danger',
+        onConfirm: async () => {
+          try {
+            await deleteAllUserMaterials();
+            state.cloudMaterials = [];
+            state.cloudProgressLoadedIds.clear();
+            state.materialQuizScores = {};
+            const fallback = getAllMaterials()[0];
+            if (fallback) setActiveMaterial(fallback.id);
+            showToast({ title: 'Saved library deleted', type: 'info' });
+            rerender();
+          } catch (err) {
+            showToast({ title: 'Could not delete saved materials', message: err?.message || 'Try again.', type: 'error' });
+          }
         }
       });
     });

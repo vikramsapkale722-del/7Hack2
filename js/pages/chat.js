@@ -17,6 +17,7 @@ import {
 import { SAMPLE_MATERIALS } from '../data/materials.js';
 import { SAMPLE_CHAT_DATA } from '../data/chat.js';
 import { sendChatQuestion, getFriendlyErrorMessage } from '../api.js';
+import { ensureFullMaterialLoaded, loadCloudMaterialProgress } from '../db.js';
 import { openModal } from '../components/modal.js';
 import { showToast } from '../components/toast.js';
 
@@ -100,6 +101,15 @@ export function renderChatPage() {
       ? `Chat grounded in "${mat.title}" (${mat.sourceType}).`
       : 'Simulated study chat. Every demo reply is labelled "Demo response".'
   });
+
+  if (mat?.isSavedCloud && mat?.isSummaryOnly) {
+    return `
+      ${bannerHtml}
+      <div class="card card-padding" style="text-align: center; padding: var(--space-8);">
+        <p class="text-secondary">Loading saved study material context for AI Chat...</p>
+      </div>
+    `;
+  }
 
   if (isGen && mat.options?.chat === false) {
     return `
@@ -306,6 +316,17 @@ export function renderChatPage() {
 export function bindChatEvents(container, rerender) {
   const mat = getActiveMaterial();
   const isGen = isGeneratedMaterial(mat);
+
+  if (state.user && mat?.isSavedCloud && mat?.isSummaryOnly) {
+    Promise.all([ensureFullMaterialLoaded(mat.id), loadCloudMaterialProgress(mat.id)])
+      .then(() => {
+        if (container.isConnected) rerender();
+      })
+      .catch(() => {
+        showToast({ title: 'Could not load saved material for chat', type: 'error' });
+      });
+    return;
+  }
 
   const matSel = container.querySelector('#chat-mat-select');
   if (matSel) {

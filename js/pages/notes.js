@@ -16,6 +16,7 @@ import {
 import { SAMPLE_MATERIALS } from '../data/materials.js';
 import { SAMPLE_NOTES } from '../data/notes.js';
 import { showToast } from '../components/toast.js';
+import { ensureFullMaterialLoaded, loadCloudMaterialProgress } from '../db.js';
 
 const notesUi = {
   fontSize: 'md', // 'sm' | 'md' | 'lg'
@@ -167,6 +168,16 @@ export function renderNotesPage() {
       </div>
     </div>
   `;
+
+  if (mat?.isSavedCloud && mat?.isSummaryOnly) {
+    return `
+      ${bannerHtml}
+      ${headerHtml}
+      <div class="card card-padding" style="text-align: center; padding: var(--space-8);">
+        <p class="text-secondary">Loading saved study notes...</p>
+      </div>
+    `;
+  }
 
   if (!note) {
     return `
@@ -394,6 +405,16 @@ export function renderNotesPage() {
 export function bindNotesEvents(container, rerender) {
   const mat = getActiveMaterial();
   const note = resolveNoteData(mat);
+
+  if (state.user && mat?.isSavedCloud && mat?.isSummaryOnly) {
+    Promise.all([ensureFullMaterialLoaded(mat.id), loadCloudMaterialProgress(mat.id)])
+      .then(() => {
+        if (container.isConnected) rerender();
+      })
+      .catch(() => {
+        showToast({ title: 'Could not load saved notes', type: 'error' });
+      });
+  }
 
   const matSelect = container.querySelector('#notes-material-select');
   if (matSelect) {

@@ -2,10 +2,25 @@
  * StudyGenius AI — Application Entry & Hash Router
  */
 
-import { state, applyTheme, refreshIcons } from './state.js';
+import {
+  state,
+  applyTheme,
+  clearCloudSessionState,
+  saveGeneratedMaterialLocal,
+  setActiveMaterial,
+  escapeHtml,
+  refreshIcons
+} from './state.js';
+import { initAuth } from './auth.js';
+import {
+  fetchUserMaterials,
+  fetchPlannerTasksCloud,
+  insertMaterialToCloud
+} from './db.js';
 import { renderSidebar, bindSidebarEvents } from './components/sidebar.js';
 import { renderHeader, bindHeaderEvents } from './components/header.js';
-import { closeModal } from './components/modal.js';
+import { openModal, closeModal } from './components/modal.js';
+import { showToast } from './components/toast.js';
 
 import { renderLandingPage, bindLandingEvents } from './pages/landing.js';
 import { renderDashboardPage, bindDashboardEvents } from './pages/dashboard.js';
@@ -166,7 +181,7 @@ function renderRoute(preserveScroll = false) {
     const shell = appRoot.querySelector('.app-shell');
     const mainEl = appRoot.querySelector('#main-content');
     bindSidebarEvents(shell);
-    bindHeaderEvents(shell, navigate);
+    bindHeaderEvents(shell, navigate, rerenderCurrent);
     if (routeDef.bind) {
       activePageCleanup = routeDef.bind(mainEl, rerenderCurrent) || null;
     }
@@ -197,9 +212,88 @@ window.addEventListener('hashchange', () => {
   renderRoute(false);
 });
 
-function initApp() {
+let promptedUnsavedId = null;
+
+async function syncCloudForUser(offerUnsavedPrompt = false) {
+  if (!state.user) return;
+  state.cloudMaterialsLoading = true;
+  renderRoute(true);
+
+  try {
+    const [materials, tasks] = await Promise.all([
+      fetchUserMaterials(),
+      fetchPlannerTasksCloud()
+    ]);
+    state.cloudMaterials = materials;
+    state.cloudMaterialsLoaded = true;
+    state.cloudPlannerTasks = tasks;
+    state.cloudPlannerLoaded = true;
+  } catch (err) {
+    showToast({
+      title: 'Could not load cloud library',
+      message: err?.message || 'Showing local materials for now.',
+      type: 'warning',
+      duration: 4000
+    });
+  } finally {
+    state.cloudMaterialsLoading = false;
+    renderRoute(true);
+  }
+
+  // Offer to save guest's unsaved generated material when they log in
+  const unsaved = state.generatedMaterial;
+  if (
+    offerUnsavedPrompt &&
+    unsaved &&
+    !unsaved.isSavedCloud &&
+    promptedUnsavedId !== unsaved.id
+  ) {
+    promptedUnsavedId = unsaved.id;
+    openModal({
+      title: 'Save this material to your library?',
+      bodyHtml: `<p class="text-secondary">You generated <strong>${escapeHtml(
+        unsaved.title
+      )}</strong> while browsing as a guest. Would you like to save it to your account library?</p>`,
+      confirmText: 'Save to Library',
+      cancelText: 'Keep Local Only',
+      onConfirm: async () => {
+        try {
+          const savedCloud = await insertMaterialToCloud(unsaved);
+          state.cloudMaterials = [savedCloud, ...state.cloudMaterials];
+          saveGeneratedMaterialLocal(savedCloud);
+          setActiveMaterial(savedCloud.id);
+          showToast({ title: 'Saved to your library', type: 'success' });
+          renderRoute(true);
+        } catch (err) {
+          showToast({
+            title: 'Save failed',
+            message: err?.message || 'Kept your local copy in browser storage.',
+            type: 'error'
+          });
+        }
+      }
+    });
+  }
+}
+
+async function initApp() {
   applyTheme(state.themePref);
   renderRoute(false);
+
+  const user = await initAuth(async (event, nextUser, prevUserId) => {
+    if (nextUser && nextUser.id !== prevUserId) {
+      await syncCloudForUser(event === 'SIGNED_IN');
+    } else if (!nextUser) {
+      clearCloudSessionState();
+      renderRoute(true);
+    }
+  });
+
+  if (user) {
+    await syncCloudForUser(false);
+  } else if (state.supabaseConfigured) {
+    renderRoute(true);
+  }
 }
 
 if (document.readyState === 'loading') {
