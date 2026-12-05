@@ -22,11 +22,20 @@ import { showToast } from '../components/toast.js';
 
 const chatUi = {
   isTyping: false,
+  showSlowHint: false,
   mobileSourceOpen: false,
   draftInput: '',
   lastError: '',
   lastFailedPrompt: ''
 };
+
+let slowHintTimer = null;
+function clearSlowHintTimer() {
+  if (slowHintTimer) {
+    clearTimeout(slowHintTimer);
+    slowHintTimer = null;
+  }
+}
 
 function getMessages(mat, isGen) {
   if (!state.chatHistory[mat.id]) {
@@ -194,6 +203,9 @@ export function renderChatPage() {
                   <div class="avatar-circle" style="width: 32px; height: 32px; font-size: 11px; background: var(--color-surface-subtle); color: var(--color-primary); border: 1px solid var(--color-border);">AI</div>
                   <div class="chat-bubble" aria-label="StudyGenius AI is typing">
                     <div class="typing-dots"><span></span><span></span><span></span></div>
+                    <div id="chat-slow-hint" class="text-muted" style="font-size: 11px; margin-top: 4px;" ${chatUi.showSlowHint ? '' : 'hidden'}>
+                      This can take 20 to 40 seconds
+                    </div>
                   </div>
                 </div>
               `
@@ -363,7 +375,9 @@ export function bindChatEvents(container, rerender) {
     chatUi.draftInput = '';
     chatUi.lastError = '';
     chatUi.lastFailedPrompt = '';
+    chatUi.showSlowHint = false;
     chatUi.isTyping = true;
+    clearSlowHintTimer();
     rerender();
 
     if (!isGen) {
@@ -377,10 +391,18 @@ export function bindChatEvents(container, rerender) {
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         });
         chatUi.isTyping = false;
+        chatUi.showSlowHint = false;
         rerender();
       }, 450);
       return;
     }
+
+    slowHintTimer = setTimeout(() => {
+      if (!chatUi.isTyping) return;
+      chatUi.showSlowHint = true;
+      const hintEl = document.getElementById('chat-slow-hint');
+      if (hintEl) hintEl.hidden = false;
+    }, 8000);
 
     try {
       const answer = await askBackendWithFallback(clean, msgs);
@@ -399,7 +421,9 @@ export function bindChatEvents(container, rerender) {
       chatUi.lastFailedPrompt = clean;
       showToast({ title: 'Chat request failed', message: chatUi.lastError, type: 'error' });
     } finally {
+      clearSlowHintTimer();
       chatUi.isTyping = false;
+      chatUi.showSlowHint = false;
       rerender();
     }
   };
@@ -466,4 +490,6 @@ export function bindChatEvents(container, rerender) {
       });
     });
   }
+
+  return () => clearSlowHintTimer();
 }

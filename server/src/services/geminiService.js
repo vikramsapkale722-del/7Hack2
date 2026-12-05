@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import { z } from 'zod';
 import { config, isGeminiConfigured } from '../config.js';
 import { AppError } from '../utils/errors.js';
@@ -196,10 +196,10 @@ const FALLBACK_ELIGIBLE_CODES = new Set([
   'GEMINI_MODEL_ERROR'
 ]);
 
-function getCandidateModels() {
+function getCandidateModels(preferredPrimary = config.geminiModel) {
   const seen = new Set();
   const list = [];
-  for (const m of [config.geminiModel, ...config.geminiFallbackModels]) {
+  for (const m of [preferredPrimary, config.geminiModel, ...config.geminiFallbackModels]) {
     if (m && !seen.has(m)) {
       seen.add(m);
       list.push(m);
@@ -208,8 +208,13 @@ function getCandidateModels() {
   return list;
 }
 
-async function callWithModelFallback(ai, buildRequest, actionLabel) {
-  const models = getCandidateModels();
+function resolveThinkingConfig(level) {
+  if (!level || !ThinkingLevel[level]) return undefined;
+  return { thinkingLevel: ThinkingLevel[level] };
+}
+
+async function callWithModelFallback(ai, buildRequest, actionLabel, preferredPrimary = config.geminiModel) {
+  const models = getCandidateModels(preferredPrimary);
   let lastError = null;
 
   for (let i = 0; i < models.length; i++) {
@@ -229,6 +234,30 @@ async function callWithModelFallback(ai, buildRequest, actionLabel) {
       console.log(`[gemini] ${actionLabel} served by model=${modelName}`);
       return response;
     } catch (err) {
+      // If a fallback/older model rejects thinkingConfig (400), retry once without thinkingConfig
+      const rawMsg = String(err?.message || '').toLowerCase();
+      if (
+        (err?.status === 400 || rawMsg.includes('invalid_argument')) &&
+        reqConfig.thinkingConfig &&
+        rawMsg.includes('thinking')
+      ) {
+        try {
+          const { thinkingConfig: _drop, ...fallbackConfig } = reqConfig;
+          const retryResp = await ai.models.generateContent({
+            ...req,
+            model: modelName,
+            config: {
+              ...fallbackConfig,
+              abortSignal: AbortSignal.timeout(config.geminiTimeoutMs)
+            }
+          });
+          console.log(`[gemini] ${actionLabel} served by model=${modelName} (without thinkingConfig)`);
+          return retryResp;
+        } catch (innerErr) {
+          err = innerErr;
+        }
+      }
+
       const mapped = mapGeminiError(err, modelName);
       lastError = mapped;
       const hasNext = i < models.length - 1;
@@ -357,6 +386,7 @@ export async function generateStudyPack({ sourceType, content, options = {}, tit
     .join('\n');
 
   for (let attempt = 0; attempt < 2; attempt++) {
+    const thinkingConfig = resolveThinkingConfig(config.geminiGenerateThinkingLevel);
     const response = await callWithModelFallback(
       ai,
       () => ({
@@ -364,7 +394,8 @@ export async function generateStudyPack({ sourceType, content, options = {}, tit
         config: {
           responseMimeType: 'application/json',
           responseSchema: GEMINI_RESPONSE_SCHEMA,
-          temperature: attempt === 0 ? 0.25 : 0.1
+          temperature: attempt === 0 ? 0.25 : 0.1,
+          ...(thinkingConfig ? { thinkingConfig } : {})
         }
       }),
       `generate(attempt=${attempt + 1})`
@@ -426,15 +457,18 @@ export async function answerFromMaterial({ materialText, materialTitle = 'Study 
     .filter(Boolean)
     .join('\n');
 
+  const chatThinkingConfig = resolveThinkingConfig(config.geminiChatThinkingLevel);
   const response = await callWithModelFallback(
     ai,
     () => ({
       contents: prompt,
       config: {
-        temperature: 0.2
+        temperature: 0.2,
+        ...(chatThinkingConfig ? { thinkingConfig: chatThinkingConfig } : {})
       }
     }),
-    'chat'
+    'chat',
+    config.geminiChatModel
   );
 
   const answer = (response?.text || '').trim();

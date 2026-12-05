@@ -41,11 +41,29 @@ const uploadDraft = {
   quizCount: '6',
   isGenerating: false,
   genStep: -1, // 0: Extracting, 1: Generating, 2: Validating/Saving, 3: Done
+  elapsedSeconds: 0,
+  youtubeHint: null, // { url, title } shown on Paste Text tab after "Paste transcript instead"
   requestError: '',
   requestErrorCode: '',
   abortController: null,
   healthChecked: false
 };
+
+let elapsedTimer = null;
+
+function stopElapsedTimer() {
+  if (elapsedTimer) {
+    clearInterval(elapsedTimer);
+    elapsedTimer = null;
+  }
+}
+
+function getButtonProgressLabel() {
+  const sec = uploadDraft.elapsedSeconds;
+  if (uploadDraft.genStep === 0) return `Extracting... ${sec}s`;
+  if (uploadDraft.genStep === 2) return `Validating... ${sec}s`;
+  return `Generating... ${sec}s`;
+}
 
 function formatFileSize(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -280,6 +298,19 @@ export function renderUploadPage(queryParams) {
 
         <!-- Tab 3: Paste Text -->
         <div id="panel-text" role="tabpanel" aria-labelledby="tab-text" ${uploadDraft.tab !== 'text' ? 'hidden' : ''}>
+          ${
+            uploadDraft.youtubeHint
+              ? `
+                <div style="padding: 10px 12px; margin-bottom: var(--space-3); border-radius: var(--radius-md); background: var(--color-info-bg); border: 1px solid var(--color-info-border); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                  <div style="font-size: var(--text-xs); color: var(--color-text-secondary); min-width: 0;">
+                    <strong style="color: var(--color-primary);">YouTube source:</strong>
+                    <span class="truncate">${escapeHtml(uploadDraft.youtubeHint.title || uploadDraft.youtubeHint.url)}</span>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-sm" id="clear-yt-hint-btn" style="font-size: 11px; padding: 2px 8px;">Dismiss</button>
+                </div>
+              `
+              : ''
+          }
           <div class="form-group">
             <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
               <label for="paste-text-input" class="form-label">Paste Study Material or Lecture Notes</label>
@@ -384,7 +415,7 @@ export function renderUploadPage(queryParams) {
             ${uploadDraft.isGenerating ? 'disabled' : ''}
           >
             <i data-lucide="sparkles" class="icon" aria-hidden="true"></i>
-            <span>${uploadDraft.isGenerating ? 'Working...' : 'Generate Study Material'}</span>
+            <span id="gen-btn-label">${uploadDraft.isGenerating ? escapeHtml(getButtonProgressLabel()) : 'Generate Study Material'}</span>
           </button>
 
           ${
@@ -407,6 +438,14 @@ export function renderUploadPage(queryParams) {
                     <i data-lucide="rotate-cw" class="icon-sm" aria-hidden="true"></i>
                     <span>Retry</span>
                   </button>
+                  ${
+                    uploadDraft.requestErrorCode === 'NO_CAPTIONS' || uploadDraft.requestErrorCode === 'YOUTUBE_FETCH_FAILED'
+                      ? `<button type="button" class="btn btn-primary btn-sm" id="paste-transcript-instead-btn">
+                           <i data-lucide="align-left" class="icon-sm" aria-hidden="true"></i>
+                           <span>Paste transcript instead</span>
+                         </button>`
+                      : ''
+                  }
                   <a href="#/library" class="btn btn-ghost btn-sm">Use Sample Library</a>
                 </div>
               </div>
@@ -734,9 +773,21 @@ export function bindUploadEvents(container, navigate, rerender) {
     uploadDraft.abortController = controller;
     uploadDraft.isGenerating = true;
     uploadDraft.genStep = 0;
+    uploadDraft.elapsedSeconds = 0;
     uploadDraft.requestError = '';
     uploadDraft.requestErrorCode = '';
     rerender();
+
+    stopElapsedTimer();
+    elapsedTimer = setInterval(() => {
+      if (!uploadDraft.isGenerating) {
+        stopElapsedTimer();
+        return;
+      }
+      uploadDraft.elapsedSeconds += 1;
+      const lbl = document.getElementById('gen-btn-label');
+      if (lbl) lbl.textContent = getButtonProgressLabel();
+    }, 1000);
 
     try {
       // Step 1: Extract (for File or YouTube)
@@ -751,6 +802,8 @@ export function bindUploadEvents(container, navigate, rerender) {
         sourceLabel = extracted.title
           ? `${extracted.title} (YouTube)`
           : `YouTube (${extracted.videoId})`;
+      } else if (uploadDraft.youtubeHint?.title && !titleHint) {
+        titleHint = uploadDraft.youtubeHint.title;
       }
 
       // Step 2: Generate via Gemini API
@@ -821,6 +874,7 @@ export function bindUploadEvents(container, navigate, rerender) {
       };
 
       saveGeneratedMaterialLocal(normalizedPack);
+      stopElapsedTimer();
       uploadDraft.genStep = 3;
       uploadDraft.isGenerating = false;
       uploadDraft.abortController = null;
@@ -838,6 +892,7 @@ export function bindUploadEvents(container, navigate, rerender) {
       else if (uploadDraft.outputs.quiz) navigate('#/quiz');
       else navigate('#/chat');
     } catch (err) {
+      stopElapsedTimer();
       uploadDraft.isGenerating = false;
       uploadDraft.genStep = -1;
       uploadDraft.abortController = null;
@@ -868,6 +923,30 @@ export function bindUploadEvents(container, navigate, rerender) {
   const retryBtn = container.querySelector('#retry-generate-btn');
   if (retryBtn) retryBtn.addEventListener('click', runGeneration);
 
+  const pasteInsteadBtn = container.querySelector('#paste-transcript-instead-btn');
+  if (pasteInsteadBtn) {
+    pasteInsteadBtn.addEventListener('click', () => {
+      uploadDraft.youtubeHint = {
+        url: uploadDraft.youtubeUrl.trim(),
+        title: uploadDraft.youtubeId ? `YouTube video (${uploadDraft.youtubeId}) — ${uploadDraft.youtubeUrl.trim()}` : uploadDraft.youtubeUrl.trim()
+      };
+      uploadDraft.tab = 'text';
+      uploadDraft.requestError = '';
+      uploadDraft.requestErrorCode = '';
+      rerender();
+      const ta = document.getElementById('paste-text-input');
+      if (ta) ta.focus();
+    });
+  }
+
+  const clearHintBtn = container.querySelector('#clear-yt-hint-btn');
+  if (clearHintBtn) {
+    clearHintBtn.addEventListener('click', () => {
+      uploadDraft.youtubeHint = null;
+      rerender();
+    });
+  }
+
   const cancelBtn = container.querySelector('#cancel-generate-btn');
   if (cancelBtn) {
     cancelBtn.addEventListener('click', () => {
@@ -876,4 +955,6 @@ export function bindUploadEvents(container, navigate, rerender) {
       }
     });
   }
+
+  return () => stopElapsedTimer();
 }
