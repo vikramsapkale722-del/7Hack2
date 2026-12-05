@@ -69,7 +69,7 @@ export function renderLibraryPage() {
         <p class="page-subtitle">
           ${
             isSignedIn
-              ? `Saved study packs for ${escapeHtml(state.user.email)}.`
+              ? `Saved study packs for ${escapeHtml(state.user.email || 'your account')}.`
               : 'Browsing sample study packs (and any local pack generated in this browser).'
           }
         </p>

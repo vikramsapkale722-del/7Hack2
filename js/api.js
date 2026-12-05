@@ -1,13 +1,22 @@
 /**
  * StudyGenius AI — Backend API Client
- * Single configurable API base URL for local development and future deployment.
+ * Uses http://localhost:3000/api on localhost/127.0.0.1,
+ * and PRODUCTION_API_URL on all other hosts.
  */
 
-export const API_BASE_URL = 'http://127.0.0.1:3000/api';
+export const PRODUCTION_API_URL = '';
+
+const isLocalHost =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+export const API_BASE_URL = isLocalHost
+  ? 'http://localhost:3000/api'
+  : PRODUCTION_API_URL.replace(/\/+$/, '');
 
 const FRIENDLY_ERROR_MESSAGES = {
   BACKEND_OFFLINE:
-    'Backend server is unreachable. Start the server on port 3000 or continue in Demo Mode with sample content.',
+    'Backend server is unreachable. Continuing in Demo Mode with sample content.',
   REQUEST_TIMEOUT:
     'The AI took too long to respond. Try shorter content or retry.',
   REQUEST_ABORTED: 'Request cancelled.',
@@ -87,6 +96,14 @@ export function getFriendlyErrorMessage(err) {
 }
 
 async function performFetch(endpoint, options = {}, { signal = null, timeoutMs = 60000 } = {}) {
+  if (!API_BASE_URL) {
+    throw new ApiError({
+      code: 'BACKEND_OFFLINE',
+      message: FRIENDLY_ERROR_MESSAGES.BACKEND_OFFLINE,
+      isNetworkError: true
+    });
+  }
+
   const controller = new AbortController();
   let timedOut = false;
 

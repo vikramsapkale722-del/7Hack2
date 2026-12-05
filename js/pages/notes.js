@@ -28,14 +28,17 @@ const notesUi = {
 function applyHighlights(text, terms, enabled) {
   const safe = escapeHtml(text);
   if (!enabled || !terms || !terms.length) return safe;
-  let result = safe;
-  terms.forEach((term) => {
-    if (!term || term.length < 3) return;
-    const escapedTerm = escapeHtml(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`(${escapedTerm})`, 'gi');
-    result = result.replace(regex, '<mark class="key-term">$1</mark>');
-  });
-  return result;
+  const escapedTerms = [
+    ...new Set(
+      terms
+        .filter((t) => typeof t === 'string' && t.trim().length >= 3)
+        .map((t) => t.trim())
+    )
+  ]
+    .sort((a, b) => b.length - a.length)
+    .map((t) => escapeHtml(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (!escapedTerms.length) return safe;
+  return safe.replace(new RegExp(`(${escapedTerms.join('|')})`, 'gi'), '<mark class="key-term">$1</mark>');
 }
 
 function resolveNoteData(mat) {

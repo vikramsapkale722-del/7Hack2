@@ -17,7 +17,7 @@ import {
 import { SAMPLE_MATERIALS } from '../data/materials.js';
 import { SAMPLE_FLASHCARDS } from '../data/flashcards.js';
 import { showToast } from '../components/toast.js';
-import { fetchMaterialProgress, saveMaterialProgressDebounced, ensureFullMaterialLoaded, loadCloudMaterialProgress } from '../db.js';
+import { saveMaterialProgressDebounced, ensureFullMaterialLoaded, loadCloudMaterialProgress } from '../db.js';
 
 const deckUi = {
   filter: 'all', // 'all' | 'review'

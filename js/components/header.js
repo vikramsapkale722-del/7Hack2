@@ -190,10 +190,10 @@ export function renderHeader() {
             aria-expanded="false"
           >
             <span class="avatar-circle" style="background: ${escapeHtml(state.profile.avatarColor)}">${escapeHtml(
-              state.user ? getInitials(state.user.email) : initials
+              state.user ? getInitials(state.user.email || 'User') : initials
             )}</span>
             <span class="avatar-name" style="font-size: var(--text-xs); font-weight: 600;">${escapeHtml(
-              state.user ? state.user.email.split('@')[0] : state.profile.name.split(' ')[0]
+              state.user ? (state.user.email || 'Account').split('@')[0] : state.profile.name.split(' ')[0]
             )}</span>
             <i data-lucide="chevron-down" class="icon-sm text-muted" aria-hidden="true"></i>
           </button>
@@ -202,7 +202,7 @@ export function renderHeader() {
               ${
                 state.user
                   ? `<div style="font-weight: 600; font-size: var(--text-sm);">Signed in</div>
-                     <div class="text-muted truncate" style="font-size: var(--text-xs);">${escapeHtml(state.user.email)}</div>`
+                     <div class="text-muted truncate" style="font-size: var(--text-xs);">${escapeHtml(state.user.email || '')}</div>`
                   : `<div style="font-weight: 600; font-size: var(--text-sm);">${escapeHtml(state.profile.name)} (Guest)</div>
                      <div class="text-muted" style="font-size: var(--text-xs);">${
                        !isSupabaseConfigured()
@@ -255,7 +255,7 @@ function renderNotificationItems() {
   return state.notifications
     .map(
       (n) => `
-      <a href="${n.route}" class="dropdown-item" data-notif-id="${n.id}" style="align-items: flex-start; flex-direction: column; gap: 2px; ${n.read ? 'opacity: 0.72;' : ''}">
+      <a href="${escapeHtml(n.route || '#/dashboard')}" class="dropdown-item" data-notif-id="${escapeHtml(n.id)}" style="align-items: flex-start; flex-direction: column; gap: 2px; ${n.read ? 'opacity: 0.72;' : ''}">
         <div style="display: flex; justify-content: space-between; width: 100%; align-items: center; gap: 8px;">
           <strong style="font-size: var(--text-xs); color: var(--color-text);">${escapeHtml(n.title)}</strong>
           <span class="text-muted" style="font-size: 11px;">${escapeHtml(n.time)}</span>

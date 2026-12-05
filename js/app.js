@@ -8,9 +8,12 @@ import {
   clearCloudSessionState,
   saveGeneratedMaterialLocal,
   setActiveMaterial,
+  setBackendOffline,
   escapeHtml,
   refreshIcons
 } from './state.js';
+import { checkHealth } from './api.js';
+import { isSupabaseConfigured } from './supabaseConfig.js';
 import { initAuth } from './auth.js';
 import {
   fetchUserMaterials,
@@ -35,6 +38,32 @@ import { renderSettingsPage, bindSettingsEvents } from './pages/settings.js';
 import { renderNotFoundPage } from './pages/notfound.js';
 
 let activePageCleanup = null;
+
+function renderFatalLoadError() {
+  const appRoot = document.getElementById('app');
+  if (!appRoot || appRoot.innerHTML.trim()) return;
+  appRoot.innerHTML = `
+    <div style="min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px;">
+      <div class="card card-padding" style="max-width: 440px; width: 100%; text-align: center; border: 1px solid var(--color-border, #334155); border-radius: 12px; padding: 24px;">
+        <h1 style="font-size: 1.25rem; margin-bottom: 8px;">Something failed to load, please refresh</h1>
+        <p class="text-secondary" style="font-size: 0.9rem; margin-bottom: 16px;">
+          An unexpected startup error occurred. Refresh the page to continue in Guest Mode.
+        </p>
+        <button type="button" class="btn btn-primary" onclick="window.location.reload()">Refresh</button>
+      </div>
+    </div>
+  `;
+}
+
+window.addEventListener('error', (event) => {
+  console.error('StudyGenius runtime error:', event?.error || event?.message || event);
+  renderFatalLoadError();
+});
+
+window.addEventListener('unhandledrejection', (event) => {
+  console.error('StudyGenius unhandled rejection:', event?.reason || event);
+  renderFatalLoadError();
+});
 
 function parseHash() {
   const raw = window.location.hash || '#/';
@@ -277,22 +306,48 @@ async function syncCloudForUser(offerUnsavedPrompt = false) {
 }
 
 async function initApp() {
-  applyTheme(state.themePref);
-  renderRoute(false);
+  try {
+    state.supabaseConfigured = isSupabaseConfigured();
+    applyTheme(state.themePref);
+    renderRoute(false);
+    window.__SG_BOOTED__ = true;
 
-  const user = await initAuth(async (event, nextUser, prevUserId) => {
-    if (nextUser && nextUser.id !== prevUserId) {
-      await syncCloudForUser(event === 'SIGNED_IN');
-    } else if (!nextUser) {
-      clearCloudSessionState();
+    // Non-blocking backend reachability check so offline banner works on production too
+    checkHealth()
+      .then(() => {
+        if (state.backendOffline) {
+          setBackendOffline(false);
+          if (!document.getElementById('modal-root')?.children.length) {
+            renderRoute(true);
+          }
+        }
+      })
+      .catch(() => {
+        if (!state.backendOffline) {
+          setBackendOffline(true);
+          if (!document.getElementById('modal-root')?.children.length) {
+            renderRoute(true);
+          }
+        }
+      });
+
+    const user = await initAuth(async (event, nextUser, prevUserId) => {
+      if (nextUser && nextUser.id !== prevUserId) {
+        await syncCloudForUser(event === 'SIGNED_IN');
+      } else if (!nextUser) {
+        clearCloudSessionState();
+        renderRoute(true);
+      }
+    });
+
+    if (user) {
+      await syncCloudForUser(false);
+    } else if (state.supabaseOffline && !document.getElementById('modal-root')?.children.length) {
       renderRoute(true);
     }
-  });
-
-  if (user) {
-    await syncCloudForUser(false);
-  } else if (state.supabaseConfigured) {
-    renderRoute(true);
+  } catch (err) {
+    console.error('StudyGenius startup failed:', err);
+    renderFatalLoadError();
   }
 }
 

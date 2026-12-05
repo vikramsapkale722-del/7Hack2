@@ -15,6 +15,7 @@ import { showToast } from './components/toast.js';
 
 let supabaseClient = null;
 let authSubscription = null;
+let authInitPromise = null;
 
 export function getSupabaseClient() {
   return supabaseClient;
@@ -46,57 +47,105 @@ export function mapAuthError(err) {
   return err?.message || 'Authentication failed. Please try again.';
 }
 
+async function loadCreateClient() {
+  if (window.supabase && typeof window.supabase.createClient === 'function') {
+    return window.supabase.createClient;
+  }
+
+  if (/(\+esm|\.mjs)(\?|$)/i.test(SUPABASE_CDN_URL)) {
+    const mod = await import(SUPABASE_CDN_URL);
+    return mod.createClient;
+  }
+
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[data-supabase-sdk="true"]');
+    if (existing) {
+      existing.addEventListener('load', () => {
+        if (window.supabase?.createClient) resolve(window.supabase.createClient);
+        else reject(new Error('Supabase SDK did not initialize.'));
+      });
+      existing.addEventListener('error', () => reject(new Error('Failed to load Supabase SDK.')));
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = SUPABASE_CDN_URL;
+    script.async = true;
+    script.dataset.supabaseSdk = 'true';
+    const timer = setTimeout(() => reject(new Error('Supabase SDK timed out.')), 25000);
+    script.onload = () => {
+      clearTimeout(timer);
+      if (window.supabase && typeof window.supabase.createClient === 'function') {
+        resolve(window.supabase.createClient);
+      } else {
+        reject(new Error('Supabase SDK did not expose createClient.'));
+      }
+    };
+    script.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error('Failed to load Supabase SDK.'));
+    };
+    document.head.appendChild(script);
+  });
+}
+
 export async function initAuth(onAuthChange) {
-  state.supabaseConfigured = isSupabaseConfigured();
-  state.supabaseOffline = false;
-  if (!state.supabaseConfigured) {
-    state.authReady = true;
-    state.user = null;
-    return null;
-  }
+  if (authInitPromise) return authInitPromise;
 
-  try {
-    const { createClient } = await import(SUPABASE_CDN_URL);
-    supabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: true
-      }
-    });
-
-    const { data, error } = await supabaseClient.auth.getSession();
-    if (error) {
-      throw error;
+  authInitPromise = (async () => {
+    state.supabaseConfigured = isSupabaseConfigured();
+    state.supabaseOffline = false;
+    if (!state.supabaseConfigured) {
+      state.authReady = true;
+      state.user = null;
+      return null;
     }
-    state.user = data?.session?.user || null;
 
-    if (authSubscription) {
-      authSubscription.unsubscribe();
-    }
-    const { data: subData } = supabaseClient.auth.onAuthStateChange((event, session) => {
-      const nextUser = session?.user || null;
-      const prevUserId = state.user?.id || null;
-      state.user = nextUser;
-      if (typeof onAuthChange === 'function') {
-        onAuthChange(event, nextUser, prevUserId);
+    try {
+      const createClient = await loadCreateClient();
+      supabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+        auth: {
+          persistSession: true,
+          autoRefreshToken: true,
+          detectSessionInUrl: true
+        }
+      });
+
+      const { data, error } = await supabaseClient.auth.getSession();
+      if (error) {
+        throw error;
       }
-    });
-    authSubscription = subData?.subscription || null;
-  } catch {
-    state.user = null;
-    state.supabaseOffline = true;
-    showToast({
-      title: 'Accounts temporarily unreachable',
-      message: 'Continuing in Guest Mode with local browser storage.',
-      type: 'info',
-      duration: 4000
-    });
-  } finally {
-    state.authReady = true;
-  }
+      state.user = data?.session?.user || null;
 
-  return state.user;
+      if (authSubscription) {
+        authSubscription.unsubscribe();
+      }
+      const { data: subData } = supabaseClient.auth.onAuthStateChange((event, session) => {
+        const nextUser = session?.user || null;
+        const prevUserId = state.user?.id || null;
+        state.user = nextUser;
+        if (typeof onAuthChange === 'function') {
+          onAuthChange(event, nextUser, prevUserId);
+        }
+      });
+      authSubscription = subData?.subscription || null;
+    } catch {
+      state.user = null;
+      state.supabaseOffline = true;
+      showToast({
+        title: 'Accounts temporarily unreachable',
+        message: 'Continuing in Guest Mode with local browser storage.',
+        type: 'info',
+        duration: 4000
+      });
+    } finally {
+      state.authReady = true;
+    }
+
+    return state.user;
+  })();
+
+  return authInitPromise;
 }
 
 export async function signUpWithEmail(email, password) {
@@ -136,12 +185,31 @@ export async function signOut() {
   if (error) throw error;
 }
 
-export function openAuthModal(initialTab = 'login', { onAuthenticated } = {}) {
-  if (!isSupabaseConfigured() || !supabaseClient) {
+export async function openAuthModal(initialTab = 'login', { onAuthenticated } = {}) {
+  if (!isSupabaseConfigured()) {
     showToast({
       title: 'Accounts are not configured',
       message: 'Add your Supabase URL and anon key in js/supabaseConfig.js to enable accounts.',
       type: 'info',
+      duration: 4000
+    });
+    return;
+  }
+
+  if (!supabaseClient && authInitPromise) {
+    showToast({
+      title: 'Connecting to account service...',
+      type: 'info',
+      duration: 2000
+    });
+    await authInitPromise;
+  }
+
+  if (!supabaseClient) {
+    showToast({
+      title: 'Accounts temporarily unreachable',
+      message: 'Unable to load authentication service right now. You can continue in Guest Mode.',
+      type: 'warning',
       duration: 4000
     });
     return;

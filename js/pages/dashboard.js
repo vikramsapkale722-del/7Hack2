@@ -19,7 +19,7 @@ import { showToast } from '../components/toast.js';
 export function renderDashboardPage() {
   const isSignedIn = Boolean(state.user);
   const firstName = isSignedIn
-    ? state.user.email.split('@')[0]
+    ? (state.user.email || 'Student').split('@')[0]
     : state.profile.name.split(' ')[0] || 'Student';
 
   const recentMaterials = isSignedIn
@@ -99,7 +99,7 @@ export function renderDashboardPage() {
       <div class="card kpi-card">
         <div>
           <span class="text-muted" style="font-size: var(--text-xs); font-weight: 600;">Flashcards Known</span>
-          <div class="kpi-value">${knownCards} / ${totalCards}</div>
+          <div class="kpi-value">${totalCards > 0 ? `${knownCards} / ${totalCards}` : `${knownCards} known`}</div>
           <span class="text-secondary" style="font-size: var(--text-xs);">${
             isSignedIn ? 'Synced per material' : 'Saved in this browser'
           }</span>
